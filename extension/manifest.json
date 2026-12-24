@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Lector bilingüe",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Lee en español, página a página, los PDF en inglés. La traducción se hace en tu máquina.",
   "applications": {
     "zotero": {

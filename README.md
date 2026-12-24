@@ -6,6 +6,7 @@ La hace un modelo local: **los documentos no salen de tu máquina**.
 
 *A Zotero 10 plugin that shows a local, page-by-page Spanish translation next to the English PDF.*
 
+- Se lee de corrido: al bajar por la traducción, el PDF la acompaña, y al revés.
 - Prepara la página siguiente mientras leés la actual.
 - Guarda lo traducido: volver a una página es inmediato, incluso con el modelo apagado.
 - Une los párrafos cortados entre páginas y omite los encabezados repetidos.

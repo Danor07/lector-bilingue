@@ -24,9 +24,13 @@ const CSS_PANEL = `
 .lb-motor[hidden] { display: none; }
 .lb-motor { font: inherit; font-size: .9em; color: var(--fill-secondary); background: transparent;
   border: 1px solid var(--fill-quinary); border-radius: 5px; height: 26px; }
-.lb-texto { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 40vh; line-height: 1.6;
+.lb-texto { flex: 1; min-height: 0; overflow-y: auto; padding: 0 24px 60vh; line-height: 1.6;
+  overflow-anchor: none;
   user-select: text; -moz-user-select: text; cursor: auto; }
-.lb-texto > * { max-width: 65ch; margin: 0 auto 1em; overflow-wrap: break-word; }
+.lb-pagina { min-height: 45vh; padding-top: 14px; }
+.lb-pagina + .lb-pagina { border-top: 1px solid var(--fill-quinary); }
+.lb-numero { font-size: .8em; color: var(--fill-secondary); user-select: none; -moz-user-select: none; }
+.lb-pagina > * { max-width: 65ch; margin: 0 auto 1em; overflow-wrap: break-word; }
 .lb-titulo-texto { font-weight: 650; font-size: 1.15em; line-height: 1.35; margin-top: 1.4em !important; }
 .lb-item { padding-inline-start: 1.2em; box-sizing: border-box; }
 .lb-pie, .lb-nota { font-size: .88em; color: var(--fill-secondary); }
@@ -62,23 +66,24 @@ async function pedir(ruta: string, cuerpo: any): Promise<any> {
 
 class Panel {
   sesion = Zotero.Utilities.randomString();
-  pagina = -1;
-  extraida: any = null;
-  siguiente: any = null;
+  pagina = -1; // la que se está leyendo en el panel
+  secciones = new Map(); // página -> { p, raiz, extraida, nodos, respuestas, lista }; siempre contiguas
+  visto: number | null = null; // última página informada por el PDF
+  guiando = 0; // hasta este momento, los cambios del PDF los provocó el panel
+  desplazado = false;
   lector: any = null; // paquete SDT
   meta: any = null;
   total = 0;
   cerrado = false;
   ocupado = false;
   proximo = 0; // no consultar al servicio antes de este momento
-  respuestas = new Map(); // posición -> última respuesta pintada
-  nodos = new Map();
   medidas: any = {};
   reader: any;
   win: any;
   doc: any;
   alCerrar: () => void;
   temporizador: any;
+  soltarSeleccion: any;
   motor: any; raiz: any; tirador: any; titulo: any; estado: any; texto: any;
 
   constructor(reader: any, alCerrar: () => void) {
@@ -139,7 +144,7 @@ class Panel {
     this.motor.hidden = true; // solo aparece si el servicio ofrece más de un motor
     this.motor.addEventListener('change', () => {
       Zotero.Prefs.set(PREF + 'motor', this.motor.value, true);
-      this.pagina = -1; // vuelve a pintar la página con el otro motor
+      this.vaciar(); // vuelve a pintar con el otro motor
     });
     cabecera.append(
       titulos,
@@ -151,12 +156,14 @@ class Panel {
     this.texto = this.el('div', 'lb-texto');
     this.texto.lang = 'es';
     this.texto.tabIndex = 0;
+    this.texto.addEventListener('scroll', () => { this.desplazado = true; });
     this.raiz.append(cabecera, this.texto);
     contenedor.append(this.tirador, this.raiz);
 
     this.ancho(Zotero.Prefs.get(PREF + 'ancho', true) || Math.round(contenedor.clientWidth * 0.42) || 480);
     this.letra(0);
     this.arrastre();
+    this.seleccion();
   }
 
   ancho(px: number, guardar = false) {
@@ -193,6 +200,50 @@ class Panel {
     });
   }
 
+  // Al seleccionar más allá del borde, Firefox pierde el inicio de la selección porque lo que
+  // rodea al panel no es seleccionable. En esa franja, el panel se desplaza y selecciona solo.
+  seleccion() {
+    let desde: any = null, x = 0, y = 0, reloj: any = null; // desde: donde se apretó el botón
+    const parar = () => { clearInterval(reloj); reloj = null; };
+    const exceso = () => {
+      const c = this.texto.getBoundingClientRect();
+      return y > c.bottom - 12 ? y - c.bottom + 12 : y < c.top ? y - c.top : 0;
+    };
+    const paso = () => {
+      const d = exceso();
+      const c = this.texto.getBoundingClientRect();
+      this.texto.scrollTop += Math.sign(d) * Math.min(30, 3 + Math.abs(d) / 3);
+      const pos = this.doc.caretPositionFromPoint(
+        Math.min(c.right - 30, Math.max(c.left + 26, x)), d > 0 ? c.bottom - 14 : c.top + 4);
+      const sel = this.win.getSelection();
+      if (pos && this.texto.contains(pos.offsetNode) && this.texto.contains(desde.offsetNode)) {
+        sel.setBaseAndExtent(desde.offsetNode, desde.offset, pos.offsetNode, pos.offset);
+      }
+    };
+    const mover = (e: any) => {
+      if (!desde) return;
+      if (!(e.buttons & 1)) return soltar();
+      x = e.clientX;
+      y = e.clientY;
+      if (!exceso()) return parar();
+      e.preventDefault();
+      reloj ??= setInterval(paso, 40);
+      paso();
+    };
+    const soltar = () => { desde = null; parar(); };
+    this.texto.addEventListener('mousedown', (e: any) => {
+      const enTexto = e.clientX < this.texto.getBoundingClientRect().left + this.texto.clientWidth; // no en la barra
+      desde = e.button === 0 && enTexto ? this.doc.caretPositionFromPoint(e.clientX, e.clientY) : null;
+    });
+    this.win.addEventListener('mousemove', mover, true);
+    this.win.addEventListener('mouseup', soltar, true);
+    this.soltarSeleccion = () => {
+      soltar();
+      this.win.removeEventListener('mousemove', mover, true);
+      this.win.removeEventListener('mouseup', soltar, true);
+    };
+  }
+
   decir(texto: string, problema = false) {
     if (this.estado.textContent !== texto) this.estado.textContent = texto;
     this.estado.toggleAttribute('data-problema', problema);
@@ -215,7 +266,7 @@ class Panel {
       this.meta = await lector.getMetadata();
       this.total = (await lector.getCatalog()).pages?.length || 0;
       this.lector = lector;
-      this.pagina = -1;
+      this.vaciar();
       this.latido();
     }
     catch (e) {
@@ -236,11 +287,12 @@ class Panel {
     // Una pestaña en segundo plano calla y el servicio descarta sus trabajos.
     if (this.win.Zotero_Tabs.selectedID !== this.reader.tabID) return;
     try {
-      const p = this.paginaVisible();
-      if (p !== null && p !== this.pagina) {
-        this.pagina = p;
-        await this.cambiarPagina(p);
+      const visto = this.paginaVisible();
+      if (!this.lector) {
+        if (visto !== null) this.titulo.textContent = `Español · página ${visto + 1}`;
+        return;
       }
+      this.acompasar(visto);
       await this.sincronizar();
     }
     catch (e) {
@@ -248,36 +300,121 @@ class Panel {
     }
   }
 
-  async cambiarPagina(p: number) {
-    this.extraida = this.siguiente = null;
-    this.respuestas.clear();
-    this.nodos.clear();
-    this.texto.replaceChildren();
-    this.texto.scrollTop = 0;
-    this.titulo.textContent = `Español · página ${p + 1}`;
-    if (!this.lector) return;
-    this.decir('Preparando la página…');
-    this.medidas = { inicio: Date.now(), primero: null, completa: null };
-    const actual = await extraerPagina(this.lector, p);
-    if (this.pagina !== p || this.cerrado) return;
-    const sig = p + 1 < this.total ? await extraerPagina(this.lector, p + 1) : null;
-    if (this.pagina !== p || this.cerrado) return;
-    if (actual.etiqueta && actual.etiqueta !== String(p + 1)) {
-      this.titulo.textContent += ` (impresa ${actual.etiqueta})`;
+  // El PDF y el panel se siguen mutuamente; manda el último que movió la persona.
+  acompasar(visto: number | null) {
+    if (this.pagina === -1) {
+      if (visto === null) return;
+      this.visto = visto;
+      this.irA(visto);
+      return;
     }
-    this.pintar(actual);
-    this.siguiente = sig;
-    this.extraida = actual;
-    this.proximo = 0;
+    if (Date.now() < this.guiando) this.visto = visto;
+    else if (visto !== null && visto !== this.visto) {
+      this.visto = visto;
+      if (visto !== this.pagina) this.irA(visto);
+    }
+    if (!this.desplazado) return;
+    this.desplazado = false;
+    const leida = this.paginaLeida();
+    if (leida === this.pagina) return;
+    this.fijar(leida);
+    if (visto !== leida) {
+      this.guiando = Date.now() + 700;
+      this.reader.navigate({ pageIndex: leida });
+    }
   }
 
-  pintar(pagina: any) {
+  // La última página que empieza por encima del 40 % del panel.
+  paginaLeida(): number {
+    const caja = this.texto.getBoundingClientRect();
+    const linea = caja.top + caja.height * 0.4;
+    let leida = this.pagina;
+    for (const [p, s] of [...this.secciones].sort((a: any, b: any) => a[0] - b[0])) {
+      if (s.raiz.getBoundingClientRect().top <= linea) leida = p;
+    }
+    return leida;
+  }
+
+  vaciar() {
+    this.pagina = -1;
+    this.secciones.clear();
+    this.texto.replaceChildren();
+  }
+
+  irA(p: number) {
+    if (!this.secciones.has(p)) this.vaciar();
+    this.fijar(p);
+    this.texto.scrollTop += this.secciones.get(p).raiz.getBoundingClientRect().top
+      - this.texto.getBoundingClientRect().top;
+  }
+
+  fijar(p: number) {
+    this.pagina = p;
+    this.proximo = 0;
+    this.medidas = { inicio: Date.now(), primero: null, completa: null };
+    this.cargarCerca(p).catch((e: any) => Zotero.logError(e));
+    this.titular();
+    if (!this.secciones.get(p).lista) this.decir('Preparando la página…');
+  }
+
+  titular() {
+    const etiqueta = this.secciones.get(this.pagina)?.extraida?.etiqueta;
+    const n = String(this.pagina + 1);
+    this.titulo.textContent = `Español · página ${n}` + (etiqueta && etiqueta !== n ? ` (impresa ${etiqueta})` : '');
+  }
+
+  async cargarCerca(p: number) {
+    for (const q of [p, p + 1, p - 1]) {
+      if (this.cerrado || this.pagina !== p) return;
+      if (q >= 0 && (q === p || q < this.total) && !this.secciones.has(q)) await this.cargar(q);
+    }
+  }
+
+  async cargar(p: number) {
+    const s: any = { p, raiz: this.el('div', 'lb-pagina'), extraida: null, nodos: new Map(), respuestas: new Map(), lista: false };
+    s.numero = this.el('div', 'lb-numero', `Página ${p + 1}`);
+    s.raiz.append(s.numero);
+    this.secciones.set(p, s);
+    const despues = this.secciones.get(p + 1)?.raiz || null;
+    this.sinSaltar(() => this.texto.insertBefore(s.raiz, despues));
+    let extraida: any = null;
+    try {
+      extraida = await extraerPagina(this.lector, p);
+    }
+    catch (e) {
+      Zotero.logError(e);
+    }
+    if (this.cerrado || this.secciones.get(p) !== s) return;
+    this.sinSaltar(() => {
+      if (extraida) this.pintar(s, extraida);
+      else s.raiz.append(this.el('p', 'lb-aviso', 'No se pudo leer el texto de esta página.'));
+    });
+    s.extraida = extraida;
+    this.proximo = 0;
+    if (p === this.pagina) {
+      this.titular();
+      if (!extraida) this.decir('No se pudo leer esta página', true);
+    }
+  }
+
+  // Lo que cambia por encima de la lectura no debe mover el renglón que se está leyendo.
+  sinSaltar(cambio: () => void) {
+    const borde = this.texto.getBoundingClientRect().top + 1;
+    const debajo = (e: any) => e.getBoundingClientRect().bottom > borde;
+    const seccion: any = [...this.texto.children].find(debajo);
+    const ancla: any = seccion && ([...seccion.children].find(debajo) || seccion);
+    const antes = ancla?.getBoundingClientRect().top;
+    cambio();
+    const salto = ancla?.isConnected ? ancla.getBoundingClientRect().top - antes : 0;
+    if (Math.abs(salto) >= 1) this.texto.scrollTop += salto;
+  }
+
+  pintar(s: any, pagina: any) {
     if (pagina.viene !== null) {
-      this.texto.append(this.el('p', 'lb-aviso',
-        `El párrafo que abre esta página está completo en la página ${pagina.viene + 1}.`));
+      s.numero.textContent += ` · su primer párrafo está completo en la página ${pagina.viene + 1}`;
     }
     if (pagina.sinTexto) {
-      this.texto.append(this.el('p', 'lb-aviso',
+      s.raiz.append(this.el('p', 'lb-aviso',
         'Esta página no tiene texto seleccionable. Si es un escaneo, necesita OCR.'));
       return;
     }
@@ -287,15 +424,16 @@ class Panel {
       else {
         n.textContent = '…';
         n.classList.add('lb-pendiente');
-        this.nodos.set(b.posicion, { n, b });
+        n.style.minHeight = Math.ceil(b.texto.length / 65) * 1.6 + 'em'; // reserva el lugar de la traducción
+        s.nodos.set(b.posicion, { n, b });
       }
-      this.texto.append(n);
+      s.raiz.append(n);
     }
   }
 
   async sincronizar() {
-    if (this.ocupado || !this.extraida || Date.now() < this.proximo) return;
-    const pagina = this.pagina;
+    const actual = this.secciones.get(this.pagina)?.extraida;
+    if (this.ocupado || !actual || Date.now() < this.proximo) return;
     const motor = this.motor.value;
     const traducibles = (e: any) => ({
       pagina: e.pagina,
@@ -303,9 +441,10 @@ class Panel {
         .filter((b: any) => b.tipo !== 'original' && b.tipo !== 'aviso')
         .map((b: any) => ({ posicion: b.posicion, texto: b.texto })),
     });
-    const paginas = [this.extraida, this.siguiente].filter(Boolean).map(traducibles);
-    if (this.extraida.sinTexto) this.decir('Sin texto seleccionable');
+    const paginas = [actual, this.secciones.get(this.pagina + 1)?.extraida].filter(Boolean).map(traducibles);
+    if (actual.sinTexto) this.decir('Sin texto seleccionable');
     this.ocupado = true;
+    this.proximo = Infinity; // cargar o cambiar de página durante el pedido lo vuelve a 0
     let r;
     try {
       r = await pedir('/sincronizar', {
@@ -319,30 +458,39 @@ class Panel {
     catch {
       if (this.cerrado) return;
       this.proximo = Date.now() + 2000;
-      if (!this.extraida?.sinTexto) this.decir('Traductor desconectado', true);
+      if (!actual.sinTexto) this.decir('Traductor desconectado', true);
       return;
     }
     finally {
       this.ocupado = false;
     }
-    // La respuesta pudo tardar más que el lector en cambiar de página.
-    if (this.cerrado || this.pagina !== pagina || this.motor.value !== motor || r.paginas[0]?.pagina !== pagina
-        || r.doc !== this.meta.source.hash) return;
+    if (this.cerrado || this.motor.value !== motor || r.doc !== this.meta.source.hash) return;
     this.aplicar(r);
   }
 
   aplicar(r: any) {
     this.motor.hidden = r.motores.length < 2;
-    const bloques = r.paginas[0].bloques;
-    let listas = 0, fallos = 0;
-    for (const b of bloques) {
-      if (b.estado === 'lista') listas++;
-      if (b.estado === 'error') fallos++;
-      const firma = JSON.stringify(b);
-      if (this.respuestas.get(b.posicion) === firma) continue;
-      this.respuestas.set(b.posicion, firma);
-      this.pintarBloque(b);
+    this.sinSaltar(() => {
+      for (const { pagina, bloques } of r.paginas) {
+        const s = this.secciones.get(pagina);
+        if (!s?.extraida) continue;
+        for (const b of bloques) {
+          const firma = JSON.stringify(b);
+          if (s.respuestas.get(b.posicion) === firma) continue;
+          s.respuestas.set(b.posicion, firma);
+          this.pintarBloque(s, b);
+        }
+        s.lista = bloques.every((b: any) => b.estado === 'lista');
+      }
+    });
+    // La persona pudo cambiar de página durante el pedido: el estado lo dirá el próximo.
+    if (r.paginas[0].pagina !== this.pagina) {
+      this.proximo = 0;
+      return;
     }
+    const bloques = r.paginas[0].bloques;
+    const listas = bloques.filter((b: any) => b.estado === 'lista').length;
+    const fallos = bloques.filter((b: any) => b.estado === 'error').length;
     const m = this.medidas;
     if (listas && !m.primero) m.primero = Date.now() - m.inicio;
     const falta = bloques.length - listas - fallos;
@@ -352,7 +500,7 @@ class Panel {
     }
     const pendienteSig = (r.paginas[1]?.bloques || []).some((b: any) => b.estado === 'pendiente' || b.estado === 'traduciendo');
 
-    if (this.extraida.sinTexto) this.decir('Sin texto seleccionable');
+    if (this.secciones.get(this.pagina).extraida.sinTexto) this.decir('Sin texto seleccionable');
     else if (falta && r.traductor === 'desconectado') this.decir('Traductor desconectado', true);
     else if (falta && PROBLEMAS[r.traductor]) this.decir(PROBLEMAS[r.traductor], true);
     else if (falta) this.decir(`Traduciendo ${Math.min(listas + fallos + 1, bloques.length)} de ${bloques.length} párrafos`);
@@ -360,14 +508,15 @@ class Panel {
     else this.decir(`Lista · ${r.motor === 'haiku' ? 'Haiku' : 'modelo local'}`);
 
     // Con todo listo no hay nada que preguntar hasta el próximo cambio de página.
-    this.proximo = falta || pendienteSig ? Date.now() + (r.traductor === 'listo' ? 250 : 2000) : Infinity;
+    if (this.proximo && (falta || pendienteSig)) this.proximo = Date.now() + (r.traductor === 'listo' ? 250 : 2000);
   }
 
-  pintarBloque(r: any) {
-    const destino = this.nodos.get(r.posicion);
+  pintarBloque(s: any, r: any) {
+    const destino = s.nodos.get(r.posicion);
     if (!destino) return;
     const { n, b } = destino;
     n.classList.toggle('lb-pendiente', r.estado === 'pendiente' || r.estado === 'traduciendo');
+    if (r.estado === 'lista' || r.estado === 'error') n.style.minHeight = '';
     n.classList.toggle('lb-fallo', r.estado === 'error');
     if (r.estado === 'error') {
       n.textContent = b.texto;
@@ -375,7 +524,7 @@ class Panel {
       const boton = this.el('button', '', 'Reintentar');
       boton.addEventListener('click', async () => {
         boton.disabled = true;
-        await pedir('/reintentar', { doc: this.meta.source.hash, pagina: this.pagina, posicion: r.posicion })
+        await pedir('/reintentar', { doc: this.meta.source.hash, pagina: s.p, posicion: r.posicion })
           .catch(() => {});
         this.proximo = 0;
       });
@@ -396,6 +545,7 @@ class Panel {
     if (this.cerrado) return;
     this.cerrado = true;
     clearInterval(this.temporizador);
+    this.soltarSeleccion();
     pedir('/cerrar', { sesion: this.sesion }).catch(() => {});
     this.raiz.remove();
     this.tirador.remove();
