@@ -1,0 +1,6 @@
+[project]
+name = "lector-bilingue"
+version = "0.1.0"
+description = "Servicio local de traducción para el lector bilingüe de Zotero"
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.115", "uvicorn>=0.32", "anthropic>=1.0"]

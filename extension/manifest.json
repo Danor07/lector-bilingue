@@ -1,0 +1,14 @@
+{
+  "manifest_version": 2,
+  "name": "Lector bilingüe",
+  "version": "0.1.1",
+  "description": "Lee en español, página a página, los PDF en inglés. La traducción se hace en tu máquina.",
+  "applications": {
+    "zotero": {
+      "id": "lector-bilingue@local",
+      "update_url": "https://lector-bilingue.invalid/updates.json",
+      "strict_min_version": "10.0",
+      "strict_max_version": "10.*"
+    }
+  }
+}
